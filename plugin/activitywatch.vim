@@ -46,19 +46,29 @@ let s:http_response_code = {}
 " json_encode() raises E474 on a string holding bytes that are not valid UTF-8
 " (Neovim; Vim substitutes U+FFFD). Without a guard the failing `let` leaves an
 " empty `-d ''` in the list and curl posts an empty body, which the server
-" rejects with 400 and the heartbeat is lost silently. Encode the payload with
-" strtrans()'d strings instead, so the heartbeat is recorded with the offending
-" bytes escaped (e.g. "caf<e9>.txt") rather than dropped.
-function! s:StrtransDeep(value) abort
+" rejects with 400 and the heartbeat is lost silently. Run strtrans() on only the
+" strings that cannot be encoded, so the heartbeat is recorded with the
+" offending bytes visible (e.g. "caf<e9>.txt") rather than dropped. Strings that
+" do encode are sent unchanged: a bad file name must not alter "project".
+function! s:JsonSafeString(str) abort
+    try
+        call json_encode(a:str)
+        return a:str
+    catch /E474/
+        return strtrans(a:str)
+    endtry
+endfunc
+
+function! s:JsonSafeDeep(value) abort
     let l:type = type(a:value)
     if l:type == type('')
-        return strtrans(a:value)
+        return s:JsonSafeString(a:value)
     elseif l:type == type([])
-        return map(copy(a:value), {_, v -> s:StrtransDeep(v)})
+        return map(copy(a:value), {_, v -> s:JsonSafeDeep(v)})
     elseif l:type == type({})
         let l:out = {}
         for [l:key, l:val] in items(a:value)
-            let l:out[s:StrtransDeep(l:key)] = s:StrtransDeep(l:val)
+            let l:out[s:JsonSafeDeep(l:key)] = s:JsonSafeDeep(l:val)
         endfor
         return l:out
     endif
@@ -69,7 +79,7 @@ function! s:JsonEncode(data) abort
     try
         return json_encode(a:data)
     catch /E474/
-        return json_encode(s:StrtransDeep(a:data))
+        return json_encode(s:JsonSafeDeep(a:data))
     endtry
 endfunc
 
