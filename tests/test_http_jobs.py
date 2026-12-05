@@ -18,6 +18,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugin/activitywatch.vim"
+
+
+def _vim_str(value):
+    """Single-quoted Vim string literal for a path (quotes doubled)."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 EDITORS = list(
     dict.fromkeys(
         os.environ["AW_TEST_EDITORS"].split(os.pathsep)
@@ -77,12 +84,12 @@ class HTTPJobsTest(unittest.TestCase):
                         f"let g:aw_apiurl_port = {port}",
                         f"let g:aw_api_timeout = {api_timeout}",
                         "let g:aw_hostname = 'http-job-test'",
-                        f"source {PLUGIN}",
+                        f"execute 'source ' . fnameescape({_vim_str(PLUGIN)})",
                         *(
                             commands
                             or ["AWStart", "sleep 500m", "AWHeartbeat", "sleep 500m"]
                         ),
-                        f"call writefile([json_encode({{'messages': execute('messages'), 'status': execute('AWStatus'), 'error': v:errmsg, 'vars': get(g:, 'aw_test', {{}})}})], '{result}')",
+                        f"call writefile([json_encode({{'messages': execute('messages'), 'status': execute('AWStatus'), 'error': v:errmsg, 'vars': get(g:, 'aw_test', {{}})}})], {_vim_str(result)})",
                         "qa!",
                     ]
                 )

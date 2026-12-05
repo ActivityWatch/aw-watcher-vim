@@ -143,7 +143,7 @@ function! HTTPPostOnExit(jobid_str, status_code)
     if a:status_code == 0
         " We cannot connect to aw-server
         let s:connected = 0
-        echoerr printf("aw-watcher-vim: Failed to connect to aw-server at %s. %s Logging will be disabled. You can retry with ':AWStart'", l:request.url, trim(l:request.error))
+        echoerr printf("aw-watcher-vim: Failed to connect to aw-server at %s. %s Logging will be disabled. You can retry with ':AWStart'", l:request.url, substitute(l:request.error, '^\_s*\|\_s*$', '', 'g'))
     elseif a:status_code >= 100 && a:status_code < 300 || a:status_code == 304
         " We are connected!
         let s:connected = 1
