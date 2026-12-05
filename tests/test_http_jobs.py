@@ -16,7 +16,6 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-
 PLUGIN = Path(__file__).resolve().parents[1] / "plugin/activitywatch.vim"
 
 
@@ -140,7 +139,21 @@ class HTTPJobsTest(unittest.TestCase):
                 self.assertIn("running: 0", result["status"])
 
     def test_status_code_split_across_stdout_callbacks(self):
-        for editor in EDITORS:
+        # Neovim only: on_stdout delivers a partial line as separate callbacks
+        # ('2', then '01'), so `.=` is load-bearing. Vim's job_start defaults
+        # to out_mode "nl", which hands a newline-less status to out_cb as one
+        # piece, so no fake curl can split it and the test would pass
+        # vacuously there. Verified with Vim 9.1 and nvim: changing `.=` to `=`
+        # in HTTPPostOnStdoutNeovim fails this test; the same change in
+        # HTTPPostOnStdoutVim fails nothing, because it cannot misbehave.
+        neovim = [
+            e
+            for e in EDITORS
+            if subprocess.check_output([e, "--version"], text=True).startswith("NVIM")
+        ]
+        if not neovim:
+            self.skipTest("Neovim is required")
+        for editor in neovim:
             with self.subTest(editor=editor):
                 result = self.run_editor(
                     editor,
@@ -198,9 +211,7 @@ class HTTPJobsTest(unittest.TestCase):
 
     # Send a heartbeat right away by changing the reported language, instead of
     # waiting out the plugin's one-heartbeat-per-second throttle.
-    HEARTBEATS = [
-        f"set filetype=lang{n}\nAWHeartbeat\nsleep 400m" for n in range(1, 4)
-    ]
+    HEARTBEATS = [f"set filetype=lang{n}\nAWHeartbeat\nsleep 400m" for n in range(1, 4)]
 
     def test_deleted_bucket_is_recreated_once_without_errors(self):
         # The bucket disappears after the first heartbeat, as when it is deleted
