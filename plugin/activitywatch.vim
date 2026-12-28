@@ -113,14 +113,23 @@ function! s:JsonEncode(data) abort
     endtry
 endfunc
 
+" The key goes to curl through stdin: as an argument, every user of this computer
+" could read it in the process list.
+function! s:CurlAuthConfig() abort
+    let l:key = substitute(get(g:, 'aw_api_key', ''), '^[ \t\r\n]*\|[ \t\r\n]*$', '', 'g')
+    return l:key ==# '' ? ''
+        \ : printf("header = \"Authorization: Bearer %s\"\n", escape(l:key, '\"'))
+endfunc
+
 function! HTTPPostJson(url, data) abort
+    let l:auth = s:CurlAuthConfig()
     let l:req = ['curl', '-sS', a:url,
         \ '-H', 'Content-Type: application/json',
         \ '-X', 'POST',
         \ '-d', s:JsonEncode(a:data),
         \ '-o', '/dev/null',
         \ '-m', s:api_timeout,
-        \ '-w', "%{http_code}"] + s:proxy_args
+        \ '-w', "%{http_code}"] + s:proxy_args + (l:auth ==# '' ? [] : ['-K', '-'])
     if s:nvim
         let l:req_job = jobstart(l:req,
             \ {"detach": 1,
@@ -128,6 +137,10 @@ function! HTTPPostJson(url, data) abort
             \  "on_stderr": "HTTPPostOnStderrNeovim",
             \  "on_exit": "HTTPPostOnExitNeovim",
         \ })
+        if l:auth !=# ''
+            call chansend(l:req_job, l:auth)
+            call chanclose(l:req_job, 'stdin')
+        endif
         let l:jobid_str = printf('%d', l:req_job)
     else
         let l:req_job = job_start(l:req,
@@ -136,6 +149,10 @@ function! HTTPPostJson(url, data) abort
             \  "close_cb": "HTTPPostOnExitVim",
             \  "in_mode": "raw",
         \ })
+        if l:auth !=# ''
+            call ch_sendraw(l:req_job, l:auth)
+            call ch_close_in(l:req_job)
+        endif
         let l:jobid_str = printf('%d', ch_info(job_getchannel(l:req_job)).id)
     endif
     let s:http_requests[l:jobid_str] = {'url': a:url, 'status': '', 'error': '', 'session': s:session}
@@ -233,6 +250,10 @@ function! HTTPPostOnExit(jobid_str, status_code)
         let s:connected = 0
         let s:retry_at = 0
         let s:session += 1
+        if a:status_code == 401
+            echoerr printf("aw-watcher-vim: aw-server %s. Nothing is logged. Set g:aw_api_key to the api_key in aw-server's config file, then use ':AWStart'", s:CurlAuthConfig() ==# '' ? 'asks for an API key' : 'does not accept the API key in g:aw_api_key')
+            return
+        endif
         echoerr printf("aw-watcher-vim: aw-server did not accept our request with status code %d. Logging will be disabled. See aw-server logs for the reason. You can retry with ':AWStart'", a:status_code)
     endif
 endfunc
