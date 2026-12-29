@@ -86,6 +86,19 @@ If aw-server is not running yet or goes away, the watcher says so once and pause
 While you use the editor it tries again every 30 seconds, and logging resumes when
 aw-server answers. `:AWStart` retries at once.
 
+Reading counts: up to three minutes (`g:aw_pulsetime`) between two keys belong to the
+open file. Time in another window doesn't count if the editor hears that you left;
+if it doesn't, up to three minutes spent elsewhere are added when you come back.
+Neovim hears it in most terminals. Vim asks only terminals it knows as xterm: if
+`:echo &t_fe` shows nothing, put this in your vimrc:
+
+```vim
+let &t_fe = "\<Esc>[?1004h"
+let &t_fd = "\<Esc>[?1004l"
+```
+
+Inside tmux, both also need `set -g focus-events on` in `~/.tmux.conf`.
+
 ### Configuration
 
 The following global variables are available:
@@ -96,6 +109,7 @@ The following global variables are available:
 | `g:aw_apiurl_port` | Sets the _port_ of the Api Url                 | `5600`        |
 | `g:aw_api_timeout` | Sets the _timeout_ seconds of the Api request  | `2`           |
 | `g:aw_retry_interval` | Seconds between tries while aw-server is unreachable | `30` |
+| `g:aw_pulsetime`   | Seconds without a key that still count, e.g. while reading | `180` |
 | `g:aw_hostname`    | Overides the default hostname                  | `hostname()`  |
 
 Set configuration before the plugin loads. Quote the host in your vimrc:

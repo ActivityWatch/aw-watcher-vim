@@ -15,6 +15,11 @@ let s:language = ''
 let s:project = ''
 " What the last heartbeat said, or {} if none was sent since :AWStop.
 let s:last_data = {}
+" Set when the time until the next heartbeat must not count: the user was
+" somewhere else, or nothing was recorded.
+let s:was_away = 1
+" Set between leaving the editor and coming back.
+let s:left = 0
 
 let s:has_git = executable('git')
 let s:last_branch_update = 0
@@ -65,7 +70,13 @@ let s:bucketname = printf('aw-watcher-vim_%s', s:hostname)
 " itself stays raw in the create payload and in the stored data.
 let s:bucket_urlname = s:UrlEncode(s:bucketname)
 let s:bucket_apiurl = printf('%s/buckets/%s', s:base_apiurl, s:bucket_urlname)
-let s:heartbeat_apiurl = printf('%s/heartbeat?pulsetime=30', s:bucket_apiurl)
+let s:heartbeat_apiurl = printf('%s/heartbeat?pulsetime=', s:bucket_apiurl)
+" Seconds without a key that still count as using the editor, e.g. reading.
+" Three minutes is also when aw-watcher-afk calls the user away.
+let s:pulsetime = get(g:, 'aw_pulsetime', 180)
+if type(s:pulsetime) == type(0.0)
+    let s:pulsetime = string(s:pulsetime)
+endif
 
 " Pending requests keyed by job/channel id.
 let s:http_requests = {}
@@ -152,14 +163,14 @@ function! s:SendNextHeartbeat()
         let l:next = remove(s:heartbeat_queue, 0)
         " Drop what was queued before :AWStop, a bucket create or a lost server
         if s:connected && l:next.session == s:session
-            call HTTPPostJson(s:heartbeat_apiurl, l:next.body)
+            call HTTPPostJson(s:heartbeat_apiurl . l:next.pulsetime, l:next.body)
             return
         endif
     endwhile
 endfunc
 
-function! s:QueueHeartbeat(timestamp, data)
-    call add(s:heartbeat_queue, {'session': s:session, 'body':
+function! s:QueueHeartbeat(timestamp, data, pulsetime)
+    call add(s:heartbeat_queue, {'session': s:session, 'pulsetime': a:pulsetime, 'body':
         \ {'duration': 0, 'timestamp': a:timestamp, 'data': a:data}})
     call s:SendNextHeartbeat()
 endfunc
@@ -185,7 +196,7 @@ function! HTTPPostOnExit(jobid_str, status_code)
         " Sent before :AWStop or a bucket (re-)create; it must not undo them
         return
     endif
-    let l:heartbeat = l:request.url ==# s:heartbeat_apiurl
+    let l:heartbeat = stridx(l:request.url, s:heartbeat_apiurl) == 0
     if a:status_code == 0
         " We cannot connect to aw-server. It may still be starting, or restart
         " later: keep trying while the editor is used, but say so only once.
@@ -203,6 +214,9 @@ function! HTTPPostOnExit(jobid_str, status_code)
         if l:heartbeat
             let s:bucket_recreated = 0
             let s:server_error_shown = 0
+        else
+            " Say what is open now, or reading it until the first key is lost
+            call s:Heartbeat()
         endif
     elseif a:status_code == 404 && l:heartbeat && !s:bucket_recreated
         " The bucket is gone (deleted in the web UI, or aw-server restarted
@@ -224,6 +238,10 @@ function! HTTPPostOnExit(jobid_str, status_code)
     elseif a:status_code >= 500
         " A server error can pass (a restart, a full disk): keep sending
         " heartbeats, and say so once until one succeeds again.
+        if l:request.url ==# s:heartbeat_apiurl . '0'
+            " The next one has to keep the time away out instead
+            let s:was_away = 1
+        endif
         if !s:server_error_shown
             let s:server_error_shown = 1
             echoerr printf("aw-watcher-vim: aw-server answered with status code %d. Heartbeats continue; see aw-server logs for the reason.", a:status_code)
@@ -264,6 +282,8 @@ endfunc
 
 function! s:CreateBucket()
     let s:session += 1
+    " What happened before this connection is not known
+    let s:was_away = 1
     let l:body = {
         \ 'name': s:bucketname,
         \ 'hostname': s:hostname,
@@ -342,6 +362,7 @@ function! s:Heartbeat()
         \ s:language != l:language ||
         \ s:project != l:project ||
         \ s:is_changed_branch == 1 ||
+        \ s:was_away ||
         \ l:localtime - s:last_heartbeat > 1
 
         let l:data = {
@@ -353,10 +374,12 @@ function! s:Heartbeat()
             let l:data['branch'] = s:branch
         endif
         " The time since the last heartbeat belongs to the file being left
-        if !empty(s:last_data) && s:last_data != l:data && l:localtime - s:last_heartbeat > 1
-            call s:QueueHeartbeat(l:timestamp, s:last_data)
+        if !s:was_away && !empty(s:last_data) && s:last_data != l:data && l:localtime - s:last_heartbeat > 1
+            call s:QueueHeartbeat(l:timestamp, s:last_data, s:pulsetime)
         endif
-        call s:QueueHeartbeat(l:timestamp, l:data)
+        " A pulsetime of 0 starts a new event instead of filling the time away
+        call s:QueueHeartbeat(l:timestamp, l:data, s:was_away ? 0 : s:pulsetime)
+        let s:was_away = 0
         let s:last_data = l:data
         let s:file = l:file
         let s:language = l:language
@@ -364,6 +387,25 @@ function! s:Heartbeat()
         let s:last_heartbeat = l:localtime
         let s:is_changed_branch = 0
     endif
+endfunc
+
+" The user goes to another window or suspends the editor. Not every terminal
+" tells; without it, up to s:pulsetime spent elsewhere counts for the editor.
+function! s:Leave()
+    if s:connected && !s:was_away && !empty(s:last_data)
+        call s:QueueHeartbeat(strftime('%FT%H:%M:%S%z'), s:last_data, s:pulsetime)
+    endif
+    let s:was_away = 1
+    let s:left = 1
+endfunc
+
+function! s:Return()
+    if s:left
+        " Again, in case something sent a heartbeat meanwhile
+        let s:was_away = 1
+        let s:left = 0
+    endif
+    call s:Heartbeat()
 endfunc
 
 function! AWStart()
@@ -385,6 +427,12 @@ augroup ActivityWatch
     autocmd VimEnter * call AWStart()
     autocmd BufEnter,CursorMoved,CursorMovedI * call s:Heartbeat()
     autocmd CmdlineEnter,CmdlineChanged * call s:Heartbeat()
+    autocmd FocusLost * call s:Leave()
+    autocmd FocusGained * call s:Return()
+    if exists('##VimSuspend')
+        autocmd VimSuspend * call s:Leave()
+        autocmd VimResume * call s:Return()
+    endif
 augroup END
 
 command! AWHeartbeat call s:Heartbeat()
