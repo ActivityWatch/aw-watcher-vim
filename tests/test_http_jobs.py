@@ -609,6 +609,24 @@ printf 200
             curl_script=curl,
         )
 
+    def test_time_away_stays_out_when_the_next_heartbeat_already_waits(self):
+        # The server fails slowly: a key is pressed before its answer is there.
+        curl = """#!/bin/sh
+@log
+[ -e "$0.fail" ] && { /bin/rm "$0.fail"; /bin/sleep 3; printf 500; exit; }
+printf 200
+"""
+        self.check_heartbeats(
+            [(0, "a.py"), (180, "a.py"), (0, "a.py"), (0, "a.py"), (180, "a.py")],
+            self.OPEN
+            + ["doautocmd FocusLost", "sleep 300m"]
+            + ["call writefile(['x'], $PATH . '/curl.fail')"]
+            + ["silent! doautocmd FocusGained", "sleep 2100m", "AWHeartbeat"]
+            + ["silent! sleep 1500m"]
+            + self.LATER,
+            curl_script=curl,
+        )
+
     def test_branch_is_sent_without_waiting_for_a_key(self):
         # git answers after the first heartbeat of a project. The time until the
         # next key press must not go to a file without a branch.

@@ -240,7 +240,11 @@ function! HTTPPostOnExit(jobid_str, status_code)
         " heartbeats, and say so once until one succeeds again.
         if l:request.url ==# s:heartbeat_apiurl . '0'
             " The next one has to keep the time away out instead
-            let s:was_away = 1
+            if empty(s:heartbeat_queue)
+                let s:was_away = 1
+            else
+                let s:heartbeat_queue[0].pulsetime = 0
+            endif
         endif
         if !s:server_error_shown
             let s:server_error_shown = 1
