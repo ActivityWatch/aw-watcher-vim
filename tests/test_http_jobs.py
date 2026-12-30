@@ -43,15 +43,19 @@ class HTTPJobsTest(unittest.TestCase):
         if not EDITORS:
             self.skipTest("Vim or Neovim is required")
 
-    def serve(self, respond):
-        """Serve POSTs on an OS-chosen port; respond(path) returns the status."""
+    def serve(self, respond, with_headers=False):
+        """Serve POSTs on an OS-chosen port; respond(path) returns the status.
+
+        With with_headers, it is called as respond(path, headers).
+        """
         requests = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 requests.append(self.path)
                 self.rfile.read(int(self.headers["Content-Length"]))
-                self.send_response(respond(self.path))
+                args = (self.path, self.headers) if with_headers else (self.path,)
+                self.send_response(respond(*args))
                 self.end_headers()
 
             def log_message(self, *args):
@@ -656,6 +660,68 @@ printf 200
                     )
                     beats = [x for x in result["vars"]["log"] if "/heartbeat?" in x]
                     self.assertIn("topic", beats[-1])
+
+    def test_api_key_is_sent_but_not_in_the_process_list(self):
+        # Stands in for curl: notes its arguments and what it gets on stdin.
+        curl = (
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "${0%/*}/args"\n'
+            'while read -r line; do printf "%s\\n" "$line" >> "${0%/*}/stdin"; done\n'
+            "printf 200\n"
+        )
+        commands = [
+            "AWStart",
+            "sleep 300m",
+            "AWHeartbeat",
+            "sleep 300m",
+            "let g:aw_test = {'args': readfile($PATH . '/args'), 'stdin': readfile($PATH . '/stdin')}",
+        ]
+        for editor in EDITORS:
+            with self.subTest(editor=editor):
+                result = self.run_editor(
+                    editor,
+                    5600,
+                    curl,
+                    commands=commands,
+                    settings=['let g:aw_api_key = " k\\"e\\\\y\\r\\n"'],
+                )
+                self.assertIn("running: 1", result["status"])
+                args = result["vars"]["args"]
+                self.assertTrue(any("/heartbeat?" in line for line in args), args)
+                for line in args:
+                    self.assertTrue(line.endswith("-K -"), line)
+                    self.assertNotIn("Bearer", line)
+                self.assertEqual(
+                    {r'header = "Authorization: Bearer k\"e\\y"'},
+                    set(result["vars"]["stdin"]),
+                )
+
+    def test_real_curl_logs_in_with_the_api_key(self):
+        key = 'k"e\\y='
+        seen = []
+
+        def respond(path, headers):
+            seen.append(headers["Authorization"])
+            return 200 if seen[-1] == f"Bearer {key}" else 401
+
+        for editor in EDITORS:
+            for setting, running, message in (
+                (None, 0, "asks for an API key"),
+                ("wrong", 0, "does not accept the API key"),
+                (key, 1, None),
+            ):
+                with self.subTest(editor=editor, key=setting):
+                    port, _ = self.serve(respond, with_headers=True)
+                    result = self.run_editor(
+                        editor,
+                        port,
+                        settings=[f"let g:aw_api_key = {_vim_str(setting)}"]
+                        if setting
+                        else (),
+                    )
+                    self.assertIn(f"running: {running}", result["status"])
+                    if message:
+                        self.assertIn(message, result["messages"])
+                        self.assertIn("g:aw_api_key", result["messages"])
 
 
 if __name__ == "__main__":

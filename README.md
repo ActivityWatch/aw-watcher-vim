@@ -111,6 +111,7 @@ The following global variables are available:
 | `g:aw_retry_interval` | Seconds between tries while aw-server is unreachable | `30` |
 | `g:aw_pulsetime`   | Seconds without a key that still count, e.g. while reading | `180` |
 | `g:aw_hostname`    | Overides the default hostname                  | `hostname()`  |
+| `g:aw_api_key`     | The API key, if aw-server asks for one         | none          |
 
 Set configuration before the plugin loads. Quote the host in your vimrc:
 
@@ -121,6 +122,20 @@ let g:aw_api_timeout = 2
 ```
 
 Vim interprets an unquoted `127.0.0.1` as concatenation and produces `127001`.
+
+If you have set an [API key](https://docs.activitywatch.net/en/latest/security.html#api-authentication)
+in the config file of aw-server, the watcher needs the same one:
+
+```vim
+let g:aw_api_key = 'your-secret-key-here'
+```
+
+If you publish your vimrc, keep the key in a file of its own that only you can
+read, and load it from there:
+
+```vim
+let g:aw_api_key = readfile(expand('~/.config/aw-api-key'))[0]
+```
 
 ### Connection troubleshooting
 
