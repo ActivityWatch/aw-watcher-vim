@@ -7,6 +7,7 @@ Set AW_TEST_EDITORS to a path-separated list to override vim/nvim discovery.
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -330,7 +331,7 @@ class HTTPJobsTest(unittest.TestCase):
                 self.assertEqual("", result["error"])
                 self.assertIn("running: 1", result["status"])
                 # Heartbeats resume against the re-created bucket.
-                self.assertTrue(requests[-1].endswith("/heartbeat?pulsetime=30"))
+                self.assertTrue(requests[-1].endswith("/heartbeat?pulsetime=180"))
 
     def test_heartbeat_rejection_disconnects_with_one_error(self):
         # A bucket that cannot be re-created (404 persists) and any other
@@ -496,6 +497,135 @@ class HTTPJobsTest(unittest.TestCase):
                     if name in line
                 ]
                 self.assertEqual(["old.py", "old.py", "new.py"], files)
+
+    def heartbeats(self, editor, commands, settings=(), curl_script=None):
+        """Run the commands and return [(pulsetime, file)] of what was sent."""
+        curl = curl_script or "#!/bin/sh\n@log\nprintf 200\n"
+        curl = curl.replace("@log", 'printf "%s\\n" "$*" >> "${0%/*}/log"')
+        commands = [*commands, "let g:aw_test = {'log': readfile($PATH . '/log')}"]
+        result = self.run_editor(
+            editor, 5600, curl, commands=commands, settings=settings
+        )
+        return [
+            (float(pulsetime), Path(file).name)
+            for line in result["vars"]["log"]
+            for pulsetime, file in re.findall(
+                r'/heartbeat\?pulsetime=(\S+) .*"file": ?"([^"]*)"', line
+            )
+        ]
+
+    def check_heartbeats(self, expected, commands, **kwargs):
+        for editor in EDITORS:
+            with self.subTest(editor=editor):
+                self.assertEqual(expected, self.heartbeats(editor, commands, **kwargs))
+
+    # A pulsetime of 0 means that the time before the heartbeat doesn't count.
+    OPEN = ["edit a.py", "AWStart", "sleep 300m"]
+    LATER = ["sleep 2100m", "AWHeartbeat", "sleep 300m"]
+
+    def test_the_open_file_is_sent_as_soon_as_the_server_answers(self):
+        # Reading sends nothing else until the first key, and the time before
+        # the editor was opened is not part of it.
+        self.check_heartbeats([(0, "a.py")], self.OPEN)
+
+    def test_pulsetime_can_be_set(self):
+        for value in ("60", "60.0"):
+            with self.subTest(value=value):
+                self.check_heartbeats(
+                    [(0, "a.py"), (60, "a.py")],
+                    self.OPEN + self.LATER,
+                    settings=[f"let g:aw_pulsetime = {value}"],
+                )
+
+    def test_time_in_another_window_does_not_count(self):
+        # The time until leaving belongs to the file, the time away to nothing,
+        # also when the first thing after it is another file.
+        for leave, back in (("FocusLost", "FocusGained"), ("VimSuspend", "VimResume")):
+            with self.subTest(leave=leave):
+                self.check_heartbeats(
+                    [(0, "a.py"), (180, "a.py"), (0, "b.py"), (180, "b.py")],
+                    self.OPEN
+                    + [f"doautocmd {leave}", "sleep 2100m", "noautocmd edit b.py"]
+                    + [f"doautocmd {back}"]
+                    + self.LATER,
+                )
+
+    def test_a_heartbeat_while_away_does_not_count_the_time_away(self):
+        self.check_heartbeats(
+            [(0, "a.py"), (180, "a.py"), (0, "a.py"), (0, "a.py")],
+            self.OPEN
+            + ["doautocmd FocusLost", "AWHeartbeat", "sleep 300m"]
+            + ["doautocmd FocusGained", "sleep 300m"],
+        )
+
+    def test_a_terminal_that_never_reports_the_return_still_records(self):
+        self.check_heartbeats(
+            [(0, "a.py"), (180, "a.py"), (0, "a.py"), (180, "a.py")],
+            self.OPEN + ["doautocmd FocusLost", "AWHeartbeat"] + self.LATER,
+        )
+
+    def test_a_return_without_leaving_counts_the_time_before(self):
+        self.check_heartbeats(
+            [(0, "a.py"), (180, "a.py")],
+            self.OPEN + ["sleep 2100m", "doautocmd FocusGained", "sleep 300m"],
+        )
+
+    def test_time_while_stopped_does_not_count(self):
+        self.check_heartbeats(
+            [(0, "a.py"), (0, "a.py")],
+            self.OPEN + ["AWStop", "sleep 2100m", "AWStart", "sleep 300m"],
+        )
+
+    def test_an_outage_is_not_credited_to_the_file_before_it(self):
+        # The heartbeat at 2 s fails, b.py is opened, the server comes back.
+        curl = """#!/bin/sh
+case "$*" in *pulsetime=180*) [ -e "$0.up" ] || { : > "$0.up"; printf 000; exit 7; };; esac
+@log
+printf 200
+"""
+        self.check_heartbeats(
+            [(0, "a.py"), (0, "b.py")],
+            self.OPEN
+            + ["sleep 2100m", "silent! AWHeartbeat", "silent! sleep 300m"]
+            + ["edit b.py", "sleep 1100m", "AWHeartbeat", "sleep 300m"],
+            curl_script=curl,
+            settings=["let g:aw_retry_interval = 1"],
+        )
+
+    def test_time_away_stays_out_when_the_server_fails_on_the_return(self):
+        curl = """#!/bin/sh
+@log
+[ -e "$0.fail" ] && { read -r _ < "$0.fail"; printf 500; exit; }
+printf 200
+"""
+        self.check_heartbeats(
+            [(0, "a.py"), (180, "a.py"), (0, "a.py"), (0, "a.py")],
+            self.OPEN
+            + ["doautocmd FocusLost", "sleep 300m"]
+            + ["call writefile(['x'], $PATH . '/curl.fail')"]
+            + ["silent! doautocmd FocusGained", "silent! sleep 300m"]
+            + ["call delete($PATH . '/curl.fail')"]
+            + self.LATER,
+            curl_script=curl,
+        )
+
+    def test_time_away_stays_out_when_the_next_heartbeat_already_waits(self):
+        # The server fails slowly: a key is pressed before its answer is there.
+        curl = """#!/bin/sh
+@log
+[ -e "$0.fail" ] && { /bin/rm "$0.fail"; /bin/sleep 3; printf 500; exit; }
+printf 200
+"""
+        self.check_heartbeats(
+            [(0, "a.py"), (180, "a.py"), (0, "a.py"), (0, "a.py"), (180, "a.py")],
+            self.OPEN
+            + ["doautocmd FocusLost", "sleep 300m"]
+            + ["call writefile(['x'], $PATH . '/curl.fail')"]
+            + ["silent! doautocmd FocusGained", "sleep 2100m", "AWHeartbeat"]
+            + ["silent! sleep 1500m"]
+            + self.LATER,
+            curl_script=curl,
+        )
 
     def test_branch_is_sent_without_waiting_for_a_key(self):
         # git answers after the first heartbeat of a project. The time until the
