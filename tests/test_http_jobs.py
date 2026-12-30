@@ -647,6 +647,10 @@ printf 200
                 curl = root / "curl"
                 curl.write_text(f'#!/bin/sh\necho "$*" >> {log}\nprintf 200\n')
                 curl.chmod(0o755)
+                # A branch would send a heartbeat of its own, without a key
+                git = root / "git"
+                git.write_text("#!/bin/sh\nexit 1\n")
+                git.chmod(0o755)
                 # Reads a line, then prints without end
                 program = root / "program"
                 program.write_text("read -r _\nwhile sleep 0.1; do echo out; done\n")
@@ -665,10 +669,14 @@ printf 200
                 pid, tty = pty.fork()
                 if pid == 0:
                     args = [editor, "-u", "NONE", "-n", "-S", str(script)]
-                    os.execve(editor, args, env)
+                    try:
+                        os.execvpe(editor, args, env)
+                    finally:
+                        os._exit(127)  # never go on as a second test runner
                 size = struct.pack("HHHH", 24, 80, 0, 0)
                 fcntl.ioctl(tty, termios.TIOCSWINSZ, size)
-                threading.Thread(target=self.drain, args=(tty,), daemon=True).start()
+                reader = threading.Thread(target=self.drain, args=(tty,), daemon=True)
+                reader.start()
                 try:
                     deadline = time.monotonic() + 5
                     while not beats() and time.monotonic() < deadline:
@@ -687,6 +695,8 @@ printf 200
                 finally:
                     os.kill(pid, signal.SIGKILL)
                     os.waitpid(pid, 0)
+                    reader.join(5)
+                    os.close(tty)
                 self.assertGreater(before, 0)
                 self.assertGreater(typed, before)
                 self.assertEqual(started, printed)
