@@ -437,7 +437,15 @@ augroup ActivityWatch
         autocmd VimSuspend * call s:Leave()
         autocmd VimResume * call s:Return()
     endif
+    " No cursor event fires while typing in :terminal. TextChangedT does, but
+    " also on what a program prints, so listen to the keys.
+    if exists('##KeyInputPre')
+        autocmd KeyInputPre t call s:Heartbeat()
+    endif
 augroup END
+if s:nvim
+    lua if vim.on_key then vim.on_key(function() if vim.api.nvim_get_mode().mode == 't' then vim.schedule(function() vim.cmd('AWHeartbeat') end) end end) end
+endif
 
 command! AWHeartbeat call s:Heartbeat()
 command! AWStart call AWStart()
