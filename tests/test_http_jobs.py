@@ -4,14 +4,19 @@ Run with: python3 -m unittest discover -s tests -v
 Set AW_TEST_EDITORS to a path-separated list to override vim/nvim discovery.
 """
 
+import fcntl
 import json
 import os
 from pathlib import Path
+import pty
 import re
 import shutil
+import signal
 import socket
+import struct
 import subprocess
 import tempfile
+import termios
 import threading
 import time
 import unittest
@@ -626,6 +631,73 @@ printf 200
             + self.LATER,
             curl_script=curl,
         )
+
+    def test_keys_in_a_terminal_count_and_its_output_does_not(self):
+        for editor in EDITORS:
+            with self.subTest(editor=editor), tempfile.TemporaryDirectory() as d:
+                probe = "has('nvim-0.6') || exists('##KeyInputPre')"
+                found = self.run_editor(
+                    editor, 5600, commands=[f"let g:aw_test = {{'keys': {probe}}}"]
+                )
+                if not found["vars"]["keys"]:
+                    self.skipTest("this Vim does not tell about keys in :terminal")
+                root = Path(d)
+                log = root / "log"
+                log.touch()
+                curl = root / "curl"
+                curl.write_text(f'#!/bin/sh\necho "$*" >> {log}\nprintf 200\n')
+                curl.chmod(0o755)
+                # Reads a line, then prints without end
+                program = root / "program"
+                program.write_text("read -r _\nwhile sleep 0.1; do echo out; done\n")
+                script = root / "probe.vim"
+                script.write_text(
+                    f"execute 'source ' . fnameescape({_vim_str(PLUGIN)})\n"
+                    f"autocmd VimEnter * terminal sh {program}\n"
+                    "autocmd VimEnter * if has('nvim') | startinsert | endif\n"
+                )
+
+                def beats():
+                    return log.read_text().count("/heartbeat?")
+
+                env = {**os.environ, "TERM": "xterm"}
+                env["PATH"] = f"{root}:{env['PATH']}"
+                pid, tty = pty.fork()
+                if pid == 0:
+                    args = [editor, "-u", "NONE", "-n", "-S", str(script)]
+                    os.execve(editor, args, env)
+                size = struct.pack("HHHH", 24, 80, 0, 0)
+                fcntl.ioctl(tty, termios.TIOCSWINSZ, size)
+                threading.Thread(target=self.drain, args=(tty,), daemon=True).start()
+                try:
+                    deadline = time.monotonic() + 5
+                    while not beats() and time.monotonic() < deadline:
+                        time.sleep(0.1)
+                    time.sleep(0.5)
+                    before = beats()
+                    for _ in range(10):
+                        os.write(tty, b"x")
+                        time.sleep(0.3)
+                    typed = beats()
+                    os.write(tty, b"\r")
+                    time.sleep(0.5)
+                    started = beats()
+                    time.sleep(2.5)
+                    printed = beats()
+                finally:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                self.assertGreater(before, 0)
+                self.assertGreater(typed, before)
+                self.assertEqual(started, printed)
+
+    @staticmethod
+    def drain(tty):
+        try:
+            while os.read(tty, 65536):
+                pass
+        except OSError:
+            pass
 
     def test_branch_is_sent_without_waiting_for_a_key(self):
         # git answers after the first heartbeat of a project. The time until the

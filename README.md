@@ -99,6 +99,9 @@ let &t_fd = "\<Esc>[?1004l"
 
 Inside tmux, both also need `set -g focus-events on` in `~/.tmux.conf`.
 
+In `:terminal`, the keys you type count, not what a program prints. This needs
+Neovim 0.6 or Vim 9.1.0563; older versions lose a stay of more than three minutes.
+
 ### Configuration
 
 The following global variables are available:
